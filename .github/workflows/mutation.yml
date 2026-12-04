@@ -88,8 +88,9 @@ jobs:
     # Without --disable-bail Stryker stops each mutant's run at its first failing test and names only
     # that one. Only a changed-code run that kill-report can use pays for naming them all. A file is
     # a test when it matches a revert_tests= glob in .claude/checks, or, with none set, revert-check's
-    # TEST_PATH pattern; .claude/ and .github/ are never product. Deleted tests have nothing to prove.
-    # Keep this in step with Buildingway.Tools/Scripts/revert-check.
+    # TEST_PATH pattern; .claude/ and .github/ are never product, nor are docs (revert_docs= globs, or
+    # revert-check's DOC_GLOBS, matched ignoring case). Deleted tests have nothing to prove.
+    # Keep this in step with Buildingway.Tools/Scripts/revert-check; tests/kill_report_plan.py checks.
     - name: Plan kill report
       id: plan
       env:
@@ -108,6 +109,10 @@ jobs:
         else
           globs=$(git show HEAD:.claude/checks 2>/dev/null |
             sed -n 's/^[[:space:]]*revert_tests[[:space:]]*=//p' | head -n 1)
+          # Prefixed with = so a revert_docs= set empty (docs are product) differs from none set
+          docs=$(git show HEAD:.claude/checks 2>/dev/null |
+            sed -n 's/^[[:space:]]*revert_docs[[:space:]]*=/=/p' | head -n 1)
+          if [ -n "$docs" ]; then docs=${docs#=}; else docs='*.md *.markdown *.rst *.adoc'; fi
           test_path='(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(test|spec)\.[^/]*$|Tests?\.[^/]*$|Tests?/'
           tests=0 product=0
           while IFS=$'\t' read -r status path; do
@@ -123,7 +128,12 @@ jobs:
             if $is_test; then
               [ "$status" = D ] || tests=$((tests + 1))
             elif [[ $path != .claude/* && $path != .github/* ]]; then
-              product=$((product + 1))
+              is_doc=false
+              for g in $docs; do
+                # shellcheck disable=SC2254  # $g is a glob, as revert-check's fnmatchcase on lower case
+                case ${path,,} in ${g,,}) is_doc=true; break ;; esac
+              done
+              $is_doc || product=$((product + 1))
             fi
           done < <(git diff --name-status --no-renames "$SINCE...HEAD")
           if [ "$tests" = 0 ]; then
