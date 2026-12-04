@@ -107,10 +107,11 @@ jobs:
         elif [ "$KILL_REPORT" != true ]; then
           why="the caller set kill-report: false (revert-check is off), so Stryker kept its bail."
         else
-          globs=$(git show HEAD:.claude/checks 2>/dev/null |
+          # tr: a CRLF file's \r would end the last glob, where revert-check strips it
+          globs=$(git show HEAD:.claude/checks 2>/dev/null | tr -d '\r' |
             sed -n 's/^[[:space:]]*revert_tests[[:space:]]*=//p' | head -n 1)
           # Prefixed with = so a revert_docs= set empty (docs are product) differs from none set
-          docs=$(git show HEAD:.claude/checks 2>/dev/null |
+          docs=$(git show HEAD:.claude/checks 2>/dev/null | tr -d '\r' |
             sed -n 's/^[[:space:]]*revert_docs[[:space:]]*=/=/p' | head -n 1)
           if [ -n "$docs" ]; then docs=${docs#=}; else docs='*.md *.markdown *.rst *.adoc'; fi
           test_path='(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(test|spec)\.[^/]*$|Tests?\.[^/]*$|Tests?/'

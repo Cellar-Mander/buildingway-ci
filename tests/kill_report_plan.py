@@ -20,6 +20,10 @@ import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REVERT_CHECK = os.path.abspath(os.environ["REVERT_CHECK"]) if os.environ.get("REVERT_CHECK") else ""
+# Without the caller's GIT_DIR (set inside git hooks) or global config and hooks, so fixture
+# commits stay in the fixture repo.
+ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 # (name, .claude/checks text or None, {path: "A" | "M" | "D"}) on top of a base holding every
 # M and D path. Test files hold a test function, changed on M, so revert-check finds one.
@@ -68,6 +72,8 @@ CASES = [
     ("commented revert_tests ignored", "# revert_tests=spec/*\n", {"tests/a.py": "A", "src/a.py": "M"}),
     ("indented keys", "  revert_tests = spec/*\n  revert_docs =\n",
      {"spec/a.rb": "A", "README.md": "M"}),
+    ("CRLF revert_docs", "revert_docs=*.txt\r\n", {"tests/a.py": "A", "notes.txt": "M"}),
+    ("CRLF revert_tests", "revert_tests=spec/*\r\n", {"spec/a.rb": "A", "lib/a.rb": "M"}),
 ]
 
 
@@ -81,13 +87,13 @@ def plan_script():
 
 
 def git(repo, *args):
-    subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "-C", repo, *args], check=True, env=ENV, capture_output=True, text=True)
 
 
 def write(repo, path, text):
     full = os.path.join(repo, path)
     os.makedirs(os.path.dirname(full), exist_ok=True)
-    with open(full, "w", encoding="utf-8") as f:
+    with open(full, "w", encoding="utf-8", newline="") as f:
         f.write(text)
 
 
@@ -117,7 +123,7 @@ def make_repo(repo, checks, changes):
 def workflow_plans_report(repo, script, tmp):
     out = os.path.join(tmp, "github_output")
     open(out, "w").close()
-    env = {**os.environ, "SINCE": "main", "KILL_REPORT": "true", "GITHUB_OUTPUT": out}
+    env = {**ENV, "SINCE": "main", "KILL_REPORT": "true", "GITHUB_OUTPUT": out}
     r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script],
                        check=False, cwd=repo, env=env, capture_output=True, text=True)
     if r.returncode:
@@ -128,7 +134,7 @@ def workflow_plans_report(repo, script, tmp):
 
 
 def revert_check_goes_on(repo, tmp):
-    env = {**os.environ, "CI": "true", "REVERT_CHECK_MEMORY_MB": "0",
+    env = {**ENV, "CI": "true", "REVERT_CHECK_MEMORY_MB": "0",
            "REVERT_CHECK_LOG": os.path.join(tmp, "revert-check.log")}
     r = subprocess.run([sys.executable, REVERT_CHECK, "--base", "main", "--test-cmd", "false"],
                        check=False, cwd=repo, env=env, capture_output=True, text=True)
