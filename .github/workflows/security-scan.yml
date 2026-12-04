@@ -55,21 +55,44 @@ jobs:
         NuGetPackageSourceCredentials_buildingway: Username=token;Password=${{ github.token }}
       run: dotnet restore ${PROJECT:+"$PROJECT"}
 
+    # Advisory data comes from every source in the caller's nuget.config, the "buildingway" feed
+    # included. dotnet list puts its problems (a failed restore, say) only in the report, so they're
+    # printed here before the step exits with its status.
     - name: List vulnerable packages
       env:
         PROJECT: ${{ inputs.project }}
+        NuGetPackageSourceCredentials_buildingway: Username=token;Password=${{ github.token }}
       run: |
         report=$RUNNER_TEMP/vulnerable.json
-        dotnet list ${PROJECT:+"$PROJECT"} package --vulnerable --include-transitive --format json > "$report"
+        status=0
+        dotnet list ${PROJECT:+"$PROJECT"} package --vulnerable --include-transitive --format json > "$report" || status=$?
+        if ! problems=$(jq -r --arg root "$GITHUB_WORKSPACE/" '
+          (.problems[]? | [.level, .text, ""]),
+          (.projects[]? | (.path | ltrimstr($root)) as $p | .problems[]? | [.level, .text, $p])
+          | @tsv' "$report"); then
+          cat "$report"
+          exit $((status ? status : 1))
+        fi
+        if [ -n "$problems" ]; then
+          echo "dotnet list reported problems:" >> "$GITHUB_STEP_SUMMARY"
+          while IFS=$'\t' read -r level text p; do
+            if [ "$level" = error ]; then cmd=error; else cmd=warning; fi
+            echo "::$cmd${p:+ file=$p}::$text"
+            echo "- $level${p:+ in $p}: $text" >> "$GITHUB_STEP_SUMMARY"
+          done <<<"$problems"
+        fi
+        if [ "$status" -ne 0 ]; then
+          exit "$status"
+        fi
         rows=$(jq -r --arg root "$GITHUB_WORKSPACE/" '
-          .projects[] | (.path | ltrimstr($root)) as $p | .frameworks[]? as $f
+          .projects[]? | (.path | ltrimstr($root)) as $p | .frameworks[]? as $f
           | ((($f.topLevelPackages // [])[] | {kind: "direct"} + .),
              (($f.transitivePackages // [])[] | {kind: "transitive"} + .))
           | . as $pkg | .vulnerabilities[]?
           | [$p, $f.framework, $pkg.id, $pkg.resolvedVersion, $pkg.kind, .severity, .advisoryurl]
           | @tsv' "$report" | sort -u)
         if [ -z "$rows" ]; then
-          echo "No vulnerable packages found" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "No vulnerable packages found${problems:+ in what dotnet list could read (problems above)}" | tee -a "$GITHUB_STEP_SUMMARY"
           exit 0
         fi
         {
