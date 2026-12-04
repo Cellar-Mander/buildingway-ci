@@ -71,8 +71,10 @@ It runs only on changed-code runs, where Stryker runs every test against each mu
 (`--disable-bail`) so the report names all its killers; it says why and passes when either report
 is missing. That costs about a fifth more Stryker time, so Stryker keeps bailing, and the kill
 report says why it skipped, when it can have nothing to join: the PR changes no test files or only
-test files (split as revert-check splits them, including `revert_tests=` in `.claude/checks`), or
-the caller passes `kill-report: false`.
+test files (split as revert-check splits them, including `revert_tests=` and `revert_docs=` in
+`.claude/checks`; docs, `.claude/` and `.github/` count as neither), or
+the caller passes `kill-report: false`. It doesn't check, as revert-check does, that a test
+function changed, so a PR that changes only test helpers still pays and gets no kill report.
 `Buildingway.Tools` itself can't list itself in its tool manifest, so it passes
 `buildingway-project: Buildingway.Tools` and `kill-report` runs the tool the PR builds instead.
 
@@ -145,3 +147,9 @@ The reusable workflows pin this repo's own action to an earlier commit, since a 
 workflow can't name the commit it runs from. To change the action: commit the change, then
 bump the SHA in the workflows that use it in a later commit. The `self-pins` job fails while a
 pin points at an older version of an action. Tag each release `vX.Y.Z` so Dependabot sees it.
+
+`mutation.yml`'s "Plan kill report" step copies revert-check's split of a PR's files into tests and
+product. The `kill-report-plan` job runs both over fixture branches and fails when they disagree,
+against `buildingway-tools`' main. When either side changes, change the other to match and add a case
+to `tests/kill_report_plan.py`. Its `KNOWN_DIFFERENCES` pins where they differ on purpose. To run it locally (needs PyYAML):
+`REVERT_CHECK=../buildingway-tools/Buildingway.Tools/Scripts/revert-check python3 tests/kill_report_plan.py`.
