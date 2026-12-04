@@ -1,0 +1,159 @@
+name: Security scan
+
+# Reports what a project contains, and never fails on a finding: keep "<job> / vulnerable-packages"
+# and "<job> / secrets" out of required checks. A vulnerable package is present, not necessarily
+# reachable from the plugin's code, and a secret pattern match is often a test fixture. Findings
+# are warning annotations and a table in the job summary; a job fails only when its tool can't run
+# (a restore that fails, say).
+# - vulnerable-packages: `dotnet list package --vulnerable --include-transitive` after a restore,
+#   against NuGet's advisory data. Advisories appear without code changes, so a caller should also
+#   run on a schedule.
+# - secrets: gitleaks over the PR's commits on pull requests, over all history otherwise. Accept a
+#   false positive by adding its fingerprint (commit:file:rule:line, printed in the summary) to
+#   .gitleaksignore at the repo root, with a comment saying why.
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Solution or project to restore and list; empty finds the one in the repo root
+        required: false
+        type: string
+        default: ''
+      dotnet-version:
+        description: .NET SDK version for actions/setup-dotnet
+        required: false
+        type: string
+        default: 10.0.x
+
+permissions:
+  contents: read
+
+jobs:
+
+  vulnerable-packages:
+    name: vulnerable-packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read  # Buildingway.Build and other Buildingway.* packages from GitHub Packages
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Install .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: ${{ inputs.dotnet-version }}
+
+    # Restoring a project that uses the Buildingway.Build SDK reads the caller's "buildingway" feed
+    - name: Restore
+      env:
+        PROJECT: ${{ inputs.project }}
+        NuGetPackageSourceCredentials_buildingway: Username=token;Password=${{ github.token }}
+      run: dotnet restore ${PROJECT:+"$PROJECT"}
+
+    # Advisory data comes from every source in the caller's nuget.config, the "buildingway" feed
+    # included. dotnet list puts its problems (a failed restore, say) only in the report, so they're
+    # printed here before the step exits with its status.
+    - name: List vulnerable packages
+      env:
+        PROJECT: ${{ inputs.project }}
+        NuGetPackageSourceCredentials_buildingway: Username=token;Password=${{ github.token }}
+      run: |
+        report=$RUNNER_TEMP/vulnerable.json
+        status=0
+        dotnet list ${PROJECT:+"$PROJECT"} package --vulnerable --include-transitive --format json > "$report" || status=$?
+        if ! problems=$(jq -r --arg root "$GITHUB_WORKSPACE/" '
+          (.problems[]? | [.level, .text, ""]),
+          (.projects[]? | (.path | ltrimstr($root)) as $p | .problems[]? | [.level, .text, $p])
+          | @tsv' "$report"); then
+          cat "$report"
+          exit $((status ? status : 1))
+        fi
+        if [ -n "$problems" ]; then
+          echo "dotnet list reported problems:" >> "$GITHUB_STEP_SUMMARY"
+          while IFS=$'\t' read -r level text p; do
+            if [ "$level" = error ]; then cmd=error; else cmd=warning; fi
+            echo "::$cmd${p:+ file=$p}::$text"
+            echo "- $level${p:+ in $p}: $text" >> "$GITHUB_STEP_SUMMARY"
+          done <<<"$problems"
+        fi
+        if [ "$status" -ne 0 ]; then
+          exit "$status"
+        fi
+        rows=$(jq -r --arg root "$GITHUB_WORKSPACE/" '
+          .projects[]? | (.path | ltrimstr($root)) as $p | .frameworks[]? as $f
+          | ((($f.topLevelPackages // [])[] | {kind: "direct"} + .),
+             (($f.transitivePackages // [])[] | {kind: "transitive"} + .))
+          | . as $pkg | .vulnerabilities[]?
+          | [$p, $f.framework, $pkg.id, $pkg.resolvedVersion, $pkg.kind, .severity, .advisoryurl]
+          | @tsv' "$report" | sort -u)
+        if [ -z "$rows" ]; then
+          echo "No vulnerable packages found${problems:+ in what dotnet list could read (problems above)}" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        {
+          echo "| Project | Framework | Package | Version | Reference | Severity | Advisory |"
+          echo "|---|---|---|---|---|---|---|"
+          while IFS=$'\t' read -r p f id ver kind sev url; do
+            echo "| $p | $f | $id | $ver | $kind | $sev | $url |"
+          done <<<"$rows"
+        } >> "$GITHUB_STEP_SUMMARY"
+        while IFS=$'\t' read -r p f id ver kind sev url; do
+          echo "::warning file=$p::$id $ver ($kind, $f) has a $sev advisory: $url"
+        done <<<"$rows"
+
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+
+    # Pinned by SHA-256 like the actions
+    - name: Install gitleaks
+      env:
+        GITLEAKS_VERSION: 8.30.1
+        GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      run: |
+        tarball=gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz
+        curl -fsSLo "$RUNNER_TEMP/$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$tarball"
+        echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+
+    # Secrets are redacted from the report, so the summary and annotations don't repeat them
+    - name: Scan for secrets
+      env:
+        EVENT: ${{ github.event_name }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        report=$RUNNER_TEMP/gitleaks.json
+        range=()
+        if [ "$EVENT" = pull_request ]; then
+          range=(--log-opts="$BASE..$HEAD")
+        fi
+        "$RUNNER_TEMP/gitleaks" git --no-banner --redact --exit-code 0 \
+          --report-format json --report-path "$report" "${range[@]}" .
+        rows=$(jq -r '.[] | [.File, .StartLine, .RuleID, .Commit[:12], .Fingerprint] | @tsv' "$report")
+        if [ -z "$rows" ]; then
+          echo "No secrets found" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        {
+          echo "| File | Line | Rule | Commit | Fingerprint for .gitleaksignore |"
+          echo "|---|---|---|---|---|"
+          while IFS=$'\t' read -r file line rule commit fp; do
+            echo "| $file | $line | $rule | $commit | \`$fp\` |"
+          done <<<"$rows"
+        } >> "$GITHUB_STEP_SUMMARY"
+        while IFS=$'\t' read -r file line rule commit fp; do
+          echo "::warning file=$file,line=$line::Possible secret ($rule) added in $commit; if it's a false positive, add $fp to .gitleaksignore"
+        done <<<"$rows"

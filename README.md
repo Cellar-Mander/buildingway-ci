@@ -13,6 +13,7 @@ thin caller workflows, and the composite action they use to install a pinned Dal
 | `changelog.yml` | `changelog` on pull requests: fails when plugin code changed but the changelog didn't (informs only; skipped for the `no-changelog` label and Dependabot) | `paths` (required), `changelog` (default `CHANGELOG.md`) |
 | `mutation.yml` | `mutation`: Stryker.NET with one test runner per core unless `stryker-config.json` sets `concurrency`; pull requests test only changed code unless labelled `mutation`. `kill-report` on pull requests: which new and changed tests kill mutants on the changed lines, joined with `test.yml`'s revert-check (both inform only) | `test-project` (required), `buildingway-project`, `kill-report` (default true), `dotnet-version` |
 | `plogon-build.yml` | `plogon-build`: the plugin built offline the way Plogon builds it for D17, from nuget.org packages only (what it copies from Plogon is in its comments) | `project-dir` (required), `sdk-version`, `force-packages` |
+| `security-scan.yml` | `vulnerable-packages`: `dotnet list package --vulnerable --include-transitive`; `secrets`: gitleaks over the PR's commits, or all history on other events. Both inform only (warnings and a summary table, never a failure on a finding); don't require them | `project` (default: the solution in the root), `dotnet-version` |
 
 | Action | Does |
 |---|---|
@@ -43,7 +44,7 @@ jobs:
 ```
 
 The caller's `permissions:` caps what the called jobs get. `changelog.yml`,
-`pr-size.yml`, `workflow-lint.yml` and `plogon-build.yml` need only `contents: read`; `test.yml`, `pr-build.yml` and `mutation.yml`
+`pr-size.yml`, `workflow-lint.yml` and `plogon-build.yml` need only `contents: read`; `test.yml`, `pr-build.yml`, `mutation.yml` and `security-scan.yml`
 also need `packages: read` (see below), or the run fails to start. `mutation.yml` also needs
 `actions: read`: its `kill-report` reads the revert-check artifact from the caller's Tests run. A workflow that builds the plugin itself (a release, say) can use the action
 directly after checking out:
@@ -56,6 +57,11 @@ directly after checking out:
 trigger on the label events (`labeled`, plus `unlabeled` for the changelog) and the repo needs the
 `no-changelog` and `mutation` labels. Keep the caller's own triggers: `workflow_dispatch` for full
 mutation runs on demand, and a path filter naming the code under test.
+
+`security-scan.yml` reports presence, not exposure: a vulnerable package may never be reached
+from the plugin's code, and many secret matches are test fixtures. Advisories appear without code
+changes, so add a weekly `schedule` to the caller. To accept a false positive, put the fingerprint
+from the `secrets` summary in `.gitleaksignore` at the repo root, with a `#` comment saying why.
 
 `test.yml`'s `revert-check` runs `dotnet buildingway revert-check`, so the caller's
 `.config/dotnet-tools.json` must list `Buildingway.Tools`
