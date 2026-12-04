@@ -26,7 +26,8 @@ ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 # (name, .claude/checks text or None, {path: "A" | "M" | "D"}) on top of a base holding every
-# M and D path. Test files hold a test function, changed on M, so revert-check finds one.
+# M and D path. Files hold a test function, changed on M, so revert-check finds one; an "A plain"
+# or "M plain" file holds none, like a test helper.
 CASES = [
     ("default rule, test and product", None, {"Foo.Tests/FooTests.cs": "A", "src/Foo.cs": "M"}),
     ("default rule, product only", None, {"src/Foo.cs": "M"}),
@@ -74,6 +75,15 @@ CASES = [
      {"spec/a.rb": "A", "README.md": "M"}),
     ("CRLF revert_docs", "revert_docs=*.txt\r\n", {"tests/a.py": "A", "notes.txt": "M"}),
     ("CRLF revert_tests", "revert_tests=spec/*\r\n", {"spec/a.rb": "A", "lib/a.rb": "M"}),
+    ("helper with a changed test", None, {"tests/helpers.py": "M plain", "tests/a.py": "M", "src/a.py": "M"}),
+]
+
+# Where they knowingly differ, as (name, checks, changes, step plans a report, revert-check goes on).
+# revert-check goes on only when a test function changed; the step stops at the file split, since
+# copying revert-check's per-language test spans into bash isn't worth the Stryker time it saves.
+KNOWN_DIFFERENCES = [
+    ("changed helper, no test function", None, {"tests/helpers.py": "M plain", "src/a.py": "M"}, True, False),
+    ("added helper, no test function", None, {"tests/conftest.py": "A plain", "src/a.py": "M"}, True, False),
 ]
 
 
@@ -106,8 +116,8 @@ def make_repo(repo, checks, changes):
     if checks is not None:
         write(repo, ".claude/checks", checks)
     for path, status in changes.items():
-        if status in "MD":
-            write(repo, path, "def test_before():\n    pass\n")
+        if status[0] in "MD":
+            write(repo, path, "x = 1\n" if status.endswith("plain") else "def test_before():\n    pass\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "base")
     git(repo, "checkout", "-q", "-b", "pr")
@@ -115,7 +125,7 @@ def make_repo(repo, checks, changes):
         if status == "D":
             os.remove(os.path.join(repo, path))
         else:
-            write(repo, path, "def test_after():\n    pass\n")
+            write(repo, path, "x = 2\n" if status.endswith("plain") else "def test_after():\n    pass\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "pr")
 
@@ -165,6 +175,18 @@ class KillReportPlan(unittest.TestCase):
                 rc, rc_says = revert_check_goes_on(repo, tmp)
                 self.assertEqual(wf, rc, f"\nchanges: {changes}\nchecks: {checks!r}\n"
                                          f"mutation.yml: {wf_says}\nrevert-check: {rc_says}")
+
+    def test_known_differences(self):
+        for name, checks, changes, wf_expected, rc_expected in KNOWN_DIFFERENCES:
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="kill-report-plan-") as tmp:
+                repo = os.path.join(tmp, "repo")
+                os.mkdir(repo)
+                make_repo(repo, checks, changes)
+                wf, wf_says = workflow_plans_report(repo, self.script, tmp)
+                rc, rc_says = revert_check_goes_on(repo, tmp)
+                self.assertEqual((wf, rc), (wf_expected, rc_expected),
+                                 f"\nchanges: {changes}\nmutation.yml: {wf_says}\nrevert-check: {rc_says}\n"
+                                 "If this is now agreement, move the case to CASES and update the docs.")
 
     def test_cases_cover_both_outcomes(self):
         # A rule that always says the same thing would agree on a one-sided fixture set.

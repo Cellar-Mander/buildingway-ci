@@ -89,7 +89,9 @@ jobs:
     # that one. Only a changed-code run that kill-report can use pays for naming them all. A file is
     # a test when it matches a revert_tests= glob in .claude/checks, or, with none set, revert-check's
     # TEST_PATH pattern; .claude/ and .github/ are never product, nor are docs (revert_docs= globs, or
-    # revert-check's DOC_GLOBS, matched ignoring case). Deleted tests have nothing to prove.
+    # revert-check's DOC_GLOBS, matched ignoring case). Deleted tests have nothing to prove. Unlike
+    # revert-check, this doesn't look for a changed test function, so a PR that changes only test
+    # helpers still pays for --disable-bail, and kill-report says revert-check found nothing.
     # Keep this in step with Buildingway.Tools/Scripts/revert-check; tests/kill_report_plan.py checks.
     - name: Plan kill report
       id: plan
