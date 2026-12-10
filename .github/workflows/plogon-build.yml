@@ -52,7 +52,7 @@ jobs:
     # After changing the action, bump this SHA in a later commit; the self-pins job in ci.yml
     # fails until the pin matches the action.
     - name: Install Dalamud
-      uses: Cellar-Mander/buildingway-ci/.github/actions/install-dalamud@8ff05d5165161b69ef85516aa6c20230e6a5b71a
+      uses: Cellar-Mander/buildingway-ci/.github/actions/install-dalamud@3b6caad1a4f5387d6904ac63099d69fe64cebb8b
       with:
         path: ${{ runner.temp }}/dalamud
 
