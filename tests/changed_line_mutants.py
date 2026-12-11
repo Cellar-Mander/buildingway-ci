@@ -131,6 +131,11 @@ class ChangedLineMutants(unittest.TestCase):
                 self.check(plan, "Calc/Calc.cs", ['"大阪😀" + "x"', '"x"', 'string B() => "大阪😀" + "x";'],
                            ['"東京" + "😀"', 'string A() => "東京" + "😀";', 'string C() => "京都" + "z";', '"z"'])
 
+    def test_bom_with_code_at_line_starts(self):
+        text = BOM + "int a = 1;\nint b = 2;\nint c = 3;\n"
+        plan = Plan({"Calc/Calc.cs": text.replace("2", "4")}, {"Calc/Calc.cs": text})
+        self.check(plan, "Calc/Calc.cs", ["int b = 2;"], ["int a = 1;", "int c = 3;"])
+
     def test_mutant_spanning_changed_and_unchanged_lines(self):
         text = "class Calc\n{\n    int A()\n    {\n        return 1\n            + 2;\n    }\n    int B() { return 3; }\n}\n"
         plan = Plan({"Calc/Calc.cs": text.replace("+ 2", "- 2")}, {"Calc/Calc.cs": text})
