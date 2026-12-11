@@ -8,7 +8,7 @@ thin caller workflows, and the composite action they use to install a pinned Dal
 | `test.yml` | `test`; `revert-check` on pull requests (informs only; don't require it) | `test-project` (required), `revert-check` (default true), `dotnet-version` |
 | `pr-build.yml` | `build`: format check, Release build, plugin artifact | `plugin` (required), `dotnet-version` |
 | `workflow-lint.yml` | `actionlint`, `zizmor` | none |
-| `release.yml` | `tag`, `build`, `publish`: tag main's `<Version>`, build, GitHub release, repo.json PR | `plugin` (required), `channel`, `checks`, `dotnet-version` |
+| `release.yml` | `test`, `tag`, `build`, `publish`: run the tests, then tag main's `<Version>`, build, GitHub release, repo.json PR | `plugin` (required), `test-project` (required), `channel`, `checks`, `dotnet-version` |
 | `pr-size.yml` | `size` on pull requests: fails a PR over `max-lines` changed lines, lockfiles left out (require it; no override label); passes on other events | `max-lines` (default 2000), `exclude` |
 | `changelog.yml` | `changelog` on pull requests: fails when plugin code changed but the changelog didn't (informs only; skipped for the `no-changelog` label and Dependabot) | `paths` (required), `changelog` (default `CHANGELOG.md`) |
 | `mutation.yml` | `mutation`: Stryker.NET with one test runner per core unless `stryker-config.json` sets `concurrency`; pull requests test only changed code unless labelled `mutation`. `kill-report` on pull requests: which new and changed tests kill mutants on the changed lines, joined with `test.yml`'s revert-check (both inform only) | `test-project` (required), `buildingway-project`, `kill-report` (default true), `dotnet-version` |
@@ -125,8 +125,13 @@ jobs:
     uses: Cellar-Mander/buildingway-ci/.github/workflows/release.yml@<sha> # v0.2.0
     with:
       plugin: MyPlugin
+      test-project: MyPlugin.Core.Tests
       channel: ${{ inputs.channel }}
 ```
+
+It runs all of `test-project`'s tests (through `test.yml`) on the commit being released before
+anything else, for stable releases, testing builds and hand-pushed tags alike. If they don't pass,
+nothing is tagged, built or published.
 
 The project needs `<plugin>/<plugin>.csproj` with `<Version>`, a Keep a Changelog `CHANGELOG.md`
 with `## Unreleased` and `## <version>` sections, `.github/dalamud.env` for install-dalamud, and
