@@ -10,6 +10,8 @@ name: Release
 # one. Pushing a tag by hand publishes that commit directly: v0.1.0.0 as stable, v0.1.0.0-rc1 as
 # testing. Main only takes PRs, so a release pushes repo.json to the release/repo-json branch and
 # opens a PR (or updates the open one); installs see the release once it is merged.
+# Every release, testing build and test tag first runs the tests in test-project; if they don't
+# pass, nothing is tagged, built or published.
 # A test tag, e.g. v0.1.0.0-test1, makes a prerelease and pushes repo.json to the release-test
 # branch instead of main; delete both afterwards:
 #   gh release delete v0.1.0.0-test1 --cleanup-tag --yes && git push origin --delete release-test
@@ -21,6 +23,10 @@ on:
     inputs:
       plugin:
         description: Plugin project name; the project is <plugin>/<plugin>.csproj
+        required: true
+        type: string
+      test-project:
+        description: Test project (or its folder) whose tests must pass first, e.g. MyPlugin.Core.Tests
         required: true
         type: string
       channel:
@@ -46,10 +52,22 @@ permissions: {}
 
 jobs:
 
+  # Tests the commit the run started on, which is the one tag and build use
+  test:
+    name: test
+    permissions:
+      contents: read
+      packages: read  # Buildingway.Build and other Buildingway.* packages from GitHub Packages
+    uses: ./.github/workflows/test.yml
+    with:
+      test-project: ${{ inputs.test-project }}
+      dotnet-version: ${{ inputs.dotnet-version }}
+
   # Names the tag for main's <Version> and pushes it. A tag pushed with github.token starts no
   # workflow, so this run goes on to build and publish it.
   tag:
     name: tag
+    needs: test
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
@@ -63,10 +81,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
 
     steps:
-    - name: Checkout main
+    # The tested commit, even if main has moved on since
+    - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: main
+        ref: ${{ github.sha }}
         # git push uses the token checkout stores; no job uploads the workspace
         persist-credentials: true
 
@@ -127,9 +146,9 @@ jobs:
   # The plugin builds against a Dalamud install, so this runs on Windows where the SDK finds it
   build:
     name: build
-    needs: tag
-    # Runs for a pushed tag, where tag is skipped, or once tag has made one
-    if: ${{ !cancelled() && (github.ref_type == 'tag' || needs.tag.result == 'success') }}
+    needs: [ test, tag ]
+    # Runs once the tests pass, for a pushed tag, where tag is skipped, or once tag has made one
+    if: ${{ !cancelled() && needs.test.result == 'success' && (github.ref_type == 'tag' || needs.tag.result == 'success') }}
     runs-on: windows-2022
     permissions:
       contents: read
