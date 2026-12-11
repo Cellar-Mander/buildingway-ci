@@ -11,7 +11,7 @@ thin caller workflows, and the composite action they use to install a pinned Dal
 | `release.yml` | `tag`, `build`, `publish`: tag main's `<Version>`, build, GitHub release, repo.json PR | `plugin` (required), `channel`, `checks`, `dotnet-version` |
 | `pr-size.yml` | `size` on pull requests: fails a PR over `max-lines` changed lines, lockfiles left out (require it; no override label); passes on other events | `max-lines` (default 2000), `exclude` |
 | `changelog.yml` | `changelog` on pull requests: fails when plugin code changed but the changelog didn't (informs only; skipped for the `no-changelog` label and Dependabot) | `paths` (required), `changelog` (default `CHANGELOG.md`) |
-| `mutation.yml` | `mutation`: Stryker.NET with one test runner per core unless `stryker-config.json` sets `concurrency`; pull requests test only changed code unless labelled `mutation`. `kill-report` on pull requests: which new and changed tests kill mutants on the changed lines, joined with `test.yml`'s revert-check (both inform only) | `test-project` (required), `buildingway-project`, `kill-report` (default true), `dotnet-version` |
+| `mutation.yml` | `mutation`: Stryker.NET with one test runner per core unless `stryker-config.json` sets `concurrency`; pull requests test only mutants touching changed product lines, and skip Stryker when there are none, unless labelled `mutation`. `kill-report` on pull requests: which new and changed tests kill mutants on the changed lines, joined with `test.yml`'s revert-check (both inform only) | `test-project` (required), `buildingway-project`, `kill-report` (default true), `dotnet-version` |
 | `plogon-build.yml` | `plogon-build`: the plugin built offline the way Plogon builds it for D17, from nuget.org packages only (what it copies from Plogon is in its comments) | `project-dir` (required), `sdk-version`, `force-packages` |
 | `security-scan.yml` | `vulnerable-packages`: `dotnet list package --vulnerable --include-transitive`; `secrets`: gitleaks over the PR's commits, or all history on other events. Both inform only (warnings and a summary table, never a failure on a finding); don't require them | `project` (default: the solution in the root), `dotnet-version` |
 
@@ -56,7 +56,15 @@ directly after checking out:
 `changelog.yml` and `mutation.yml` read the caller's pull request labels, so the caller must
 trigger on the label events (`labeled`, plus `unlabeled` for the changelog) and the repo needs the
 `no-changelog` and `mutation` labels. Keep the caller's own triggers: `workflow_dispatch` for full
-mutation runs on demand, and a path filter naming the code under test.
+mutation runs on demand, a weekly `schedule` for a full run, and a path filter naming the code under
+test.
+
+On pull requests `mutation.yml` gives Stryker only the mutants that touch a product line changed
+against the base branch, within the `mutate` list in `stryker-config.json` (which must be JSON
+without comments). It skips Stryker, and the run summary says so, when the PR adds or changes no
+lines of C# product code. Tests and product are split as for the kill report below. A PR run
+therefore can't show a weakened or deleted test that stops catching mutants in unchanged code: the
+weekly full run does, or the `mutation` label on that PR.
 
 `security-scan.yml` reports presence, not exposure: a vulnerable package may never be reached
 from the plugin's code, and many secret matches are test fixtures. Advisories appear without code
@@ -73,10 +81,10 @@ from the `secrets` summary in `.gitleaksignore` at the repo root, with a `#` com
 minutes while a revert-check job for that commit is unfinished (no other jobs or workflows). A
 passed revert-check job with no verdicts had nothing to prove, and the kill report says so. It needs `Buildingway.Tools` 0.2.0 or later (for
 `revert-check --json` and `mutant-triage tests`) and the `json` reporter in `stryker-config.json`.
-It runs only on changed-code runs, where Stryker runs every test against each mutant
+It runs only on changed-line runs, where Stryker runs every test against each mutant
 (`--disable-bail`) so the report names all its killers; it says why and passes when either report
 is missing. That costs about a fifth more Stryker time, so Stryker keeps bailing, and the kill
-report says why it skipped, when it can have nothing to join: the PR changes no test files or only
+report says why it skipped, when it can have nothing to join: Stryker was skipped, the PR changes no test files or only
 test files (split as revert-check splits them, including `revert_tests=` and `revert_docs=` in
 `.claude/checks`; docs, `.claude/` and `.github/` count as neither), or
 the caller passes `kill-report: false`. It doesn't check, as revert-check does, that a test
@@ -159,3 +167,7 @@ product. The `kill-report-plan` job runs both over fixture branches and fails wh
 against `buildingway-tools`' main. When either side changes, change the other to match and add a case
 to `tests/kill_report_plan.py`. Its `KNOWN_DIFFERENCES` pins where they differ on purpose. To run it locally (needs PyYAML):
 `REVERT_CHECK=../buildingway-tools/Buildingway.Tools/Scripts/revert-check python3 tests/kill_report_plan.py`.
+
+Its "Plan mutants" step turns the changed lines into Stryker `--mutate` patterns.
+`tests/changed_line_mutants.py` (also needs PyYAML) runs it over fixture changes and reads the
+patterns by Stryker.NET 5.1's rules.

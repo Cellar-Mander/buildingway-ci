@@ -4,18 +4,21 @@ name: Mutation
 # tests. Informs only: no score threshold, and keep "<job> / mutation" out of required checks.
 # Stryker must be a local tool in the caller's tool manifest (.config/dotnet-tools.json), with its settings
 # in the test project's stryker-config.json. Stryker runs one test runner per core unless that file
-# sets concurrency. On pull requests only mutants in code or tests changed against
-# the base branch are tested; a PR labelled mutation gets a full run instead, e.g. when tests were
-# deleted. Other events (e.g. workflow_dispatch) always get a full run. The caller triggers on
-# pull_request with types opened, synchronize, reopened and labeled; other labels start no run.
+# sets concurrency. On pull requests only mutants touching product lines changed against the base
+# branch are tested, within what that file's mutate list allows; with no such lines Stryker is
+# skipped, and the summary says why. So a pull request run doesn't show a weakened or deleted test
+# that stops catching mutants in unchanged code: label the PR mutation for a full run instead, and
+# run one weekly. Other events (e.g. schedule, workflow_dispatch) always get a full run. The caller
+# triggers on schedule, and on pull_request with types opened, synchronize, reopened and labeled;
+# other labels start no run.
 #
-# On those changed-code runs Stryker runs every test against each mutant (--disable-bail), so the
+# On those changed-line runs Stryker runs every test against each mutant (--disable-bail), so the
 # report names every test that kills it, and kill-report joins it with test.yml's revert-check
 # verdicts: which of the PR's new and changed tests kill mutants on its changed lines. kill-report
 # reads the revert-check artifact from the caller's Tests run for the same commit, waiting only while
 # a revert-check job for that commit is still going, so the caller must grant actions: read, and its
 # Buildingway.Tools must be 0.2.0 or later. It never starts a mutation run of its own, and passes when either report is missing.
-# --disable-bail costs about a fifth more Stryker time, so a changed-code run keeps bailing when
+# --disable-bail costs about a fifth more Stryker time, so a changed-line run keeps bailing when
 # kill-report is sure to have nothing to join: the PR changes no test files or only test files (as
 # revert-check splits them), or the caller sets kill-report: false, which it should whenever
 # test.yml's revert-check is off.
@@ -62,15 +65,15 @@ jobs:
       packages: read  # Buildingway.Tools and Buildingway.Build from GitHub Packages
     outputs:
       # Whether the report names every killing test, as kill-report needs, and if not, why not
-      all-killers: ${{ steps.plan.outputs.all-killers }}
-      no-kill-report: ${{ steps.plan.outputs.no-kill-report }}
+      all-killers: ${{ steps.mutants.outputs.skip == '' && steps.plan.outputs.all-killers || 'false' }}
+      no-kill-report: ${{ steps.mutants.outputs.skip || steps.plan.outputs.no-kill-report }}
 
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-        # --since diffs against the base branch
+        # Changed lines are found by diffing against the base branch
         fetch-depth: 0
 
     - name: Install .NET
@@ -86,13 +89,14 @@ jobs:
       run: dotnet tool restore
 
     # Without --disable-bail Stryker stops each mutant's run at its first failing test and names only
-    # that one. Only a changed-code run that kill-report can use pays for naming them all. A file is
+    # that one. Only a changed-line run that kill-report can use pays for naming them all. A file is
     # a test when it matches a revert_tests= glob in .claude/checks, or, with none set, revert-check's
     # TEST_PATH pattern; .claude/ and .github/ are never product, nor are docs (revert_docs= globs, or
     # revert-check's DOC_GLOBS, matched ignoring case). Deleted tests have nothing to prove. Unlike
     # revert-check, this doesn't look for a changed test function, so a PR that changes only test
     # helpers still pays for --disable-bail, and kill-report says revert-check found nothing.
     # Keep this in step with Buildingway.Tools/Scripts/revert-check; tests/kill_report_plan.py checks.
+    # Also lists the product files still there, NUL-separated, for the next step.
     - name: Plan kill report
       id: plan
       env:
@@ -106,8 +110,6 @@ jobs:
         why=
         if [ -z "$SINCE" ]; then
           why="this was a full mutation run, which names only the first killing test of each mutant."
-        elif [ "$KILL_REPORT" != true ]; then
-          why="the caller set kill-report: false (revert-check is off), so Stryker kept its bail."
         else
           # tr: a CRLF file's \r would end the last glob, where revert-check strips it
           globs=$(git show HEAD:.claude/checks 2>/dev/null | tr -d '\r' |
@@ -118,7 +120,8 @@ jobs:
           if [ -n "$docs" ]; then docs=${docs#=}; else docs='*.md *.markdown *.rst *.adoc'; fi
           test_path='(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(test|spec)\.[^/]*$|Tests?\.[^/]*$|Tests?/'
           tests=0 product=0
-          while IFS=$'\t' read -r status path; do
+          : > "$RUNNER_TEMP/product-files"
+          while IFS= read -r -d '' status && IFS= read -r -d '' path; do
             is_test=false
             if [ -n "$globs" ]; then
               for g in $globs; do
@@ -136,10 +139,15 @@ jobs:
                 # shellcheck disable=SC2254  # $g is a glob, as revert-check's fnmatchcase on lower case
                 case ${path,,} in ${g,,}) is_doc=true; break ;; esac
               done
-              $is_doc || product=$((product + 1))
+              if ! $is_doc; then
+                product=$((product + 1))
+                [ "$status" = D ] || printf '%s\0' "$path" >> "$RUNNER_TEMP/product-files"
+              fi
             fi
-          done < <(git diff --name-status --no-renames "$SINCE...HEAD")
-          if [ "$tests" = 0 ]; then
+          done < <(git diff --name-status --no-renames -z "$SINCE...HEAD")
+          if [ "$KILL_REPORT" != true ]; then
+            why="the caller set kill-report: false (revert-check is off), so Stryker kept its bail."
+          elif [ "$tests" = 0 ]; then
             why="the PR adds or changes no test files, so revert-check has nothing to prove and Stryker kept its bail."
           elif [ "$product" = 0 ]; then
             why="the PR changes only tests, so revert-check has no product change to revert and Stryker kept its bail."
@@ -150,13 +158,80 @@ jobs:
         echo "no-kill-report=$why" >> "$GITHUB_OUTPUT"
         echo "${why:-Stryker names every killing test for kill-report.}"
 
+    # Writes the --mutate patterns, one per line, that limit Stryker to mutants touching a changed
+    # line: the same mutants kill-report uses. Stryker matches a pattern's {start..end} spans only
+    # against mutants wholly inside them, so this excludes the unchanged stretches, and every
+    # unchanged file; including the changed lines would miss a mutant that spans more lines than
+    # changed. The caller's own mutate list is passed on too, as --mutate on the command line
+    # replaces it. Spans are UTF-16 code units into the text as .NET reads it: no BOM, line endings
+    # as checked out. Globs are absolute paths, since **/Program.cs would also match every
+    # Program.cs further down. tests/changed_line_mutants.py checks this step.
+    - name: Plan mutants
+      id: mutants
+      if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'mutation')
+      shell: python
+      env:
+        SINCE: ${{ format('origin/{0}', github.base_ref) }}
+        TEST_PROJECT: ${{ inputs.test-project }}
+      run: |
+        import json, os, re, subprocess
+
+        def git(*args):
+            return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
+
+        def unchanged_spans(path):
+            """Spans of the lines the PR leaves alone, or None when it adds or changes no line."""
+            diff = git("diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", f"{since}...HEAD",
+                       "--", f":(literal){path}")
+            if re.search(rb"^Binary files ", diff, re.M):  # e.g. UTF-16: no line numbers, so all of it
+                return []
+            changed = set()
+            for start, count in re.findall(rb"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+                changed.update(range(int(start), int(start) + int(count or 1)))
+            if not changed:
+                return None
+            with open(path, "rb") as f:
+                text = f.read().decode("utf-8-sig", errors="replace")
+            spans, pos, start = [], 0, 0
+            for number, line in enumerate(re.findall(r"[^\n]*\n|[^\n]+", text), 1):
+                end = pos + len(line.encode("utf-16-le")) // 2
+                if number in changed:
+                    if pos > start:
+                        spans.append((start, pos))
+                    start = end
+                pos = end
+            if pos > start:
+                spans.append((start, pos))
+            return spans
+
+        since, temp = os.environ["SINCE"], os.environ["RUNNER_TEMP"]
+        with open(os.path.join(os.environ["TEST_PROJECT"], "stryker-config.json"), encoding="utf-8-sig") as f:
+            patterns = json.load(f)["stryker-config"].get("mutate") or []
+        with open(os.path.join(temp, "product-files"), "rb") as f:
+            product = [os.fsdecode(p) for p in f.read().split(b"\0") if p.endswith(b".cs")]
+        spans = {p: s for p in product if (s := unchanged_spans(p)) is not None}
+        for path in map(os.fsdecode, git("ls-files", "-z", "--", "*.cs").split(b"\0")):
+            if not path or spans.get(path) == []:
+                continue
+            glob = re.sub(r"[][*?]", lambda m: f"[{m[0]}]", os.path.join(os.getcwd(), path))
+            patterns.append(f"!{glob}" + "".join(f"{{{a}..{b}}}" for a, b in spans.get(path, [])))
+        with open(os.path.join(temp, "mutate"), "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.writelines(p + "\n" for p in patterns)
+        if spans:
+            print("Testing only mutants on changed lines of:", *map(ascii, sorted(spans)), sep="\n  ")
+        else:
+            why = "the PR adds or changes no lines of C# product code, so Stryker was skipped."
+            print(f"No mutation run: {why}")
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                f.write(f"skip={why}\n")
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                f.write(f"## Mutation\n\nNo mutation run: {why} Label the PR `mutation` for a full run.\n")
+
     - name: Mutation test
+      if: steps.mutants.outputs.skip == ''
       working-directory: ${{ inputs.test-project }}
       env:
-        SINCE: >-
-          ${{ github.event_name == 'pull_request'
-          && !contains(github.event.pull_request.labels.*.name, 'mutation')
-          && format('--since:origin/{0}', github.base_ref) || '' }}
+        CHANGED_LINES: ${{ steps.mutants.outcome == 'success' }}
         ALL_KILLERS: ${{ steps.plan.outputs.all-killers }}
         NuGetPackageSourceCredentials_buildingway: Username=token;Password=${{ github.token }}
       # One test runner per core (Stryker's default is half the cores): the runner is disposable,
@@ -168,10 +243,14 @@ jobs:
         if ! jq -e '."stryker-config".concurrency // empty' stryker-config.json > /dev/null 2>&1; then
           concurrency=(--concurrency "$(nproc)")
         fi
-        dotnet stryker ${SINCE:+"$SINCE"} "${bail[@]}" "${concurrency[@]}" --output "$RUNNER_TEMP/stryker"
+        mutate=()
+        if [ "$CHANGED_LINES" = true ]; then
+          while IFS= read -r pattern; do mutate+=(--mutate "$pattern"); done < "$RUNNER_TEMP/mutate"
+        fi
+        dotnet stryker "${mutate[@]}" "${bail[@]}" "${concurrency[@]}" --output "$RUNNER_TEMP/stryker"
 
     - name: Summary
-      if: always()
+      if: always() && steps.mutants.outputs.skip == ''
       run: cat "$RUNNER_TEMP/stryker/reports/mutation-report.md" >> "$GITHUB_STEP_SUMMARY" || true
 
     - name: Upload report
