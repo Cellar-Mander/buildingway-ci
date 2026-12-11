@@ -56,15 +56,14 @@ directly after checking out:
 `changelog.yml` and `mutation.yml` read the caller's pull request labels, so the caller must
 trigger on the label events (`labeled`, plus `unlabeled` for the changelog) and the repo needs the
 `no-changelog` and `mutation` labels. Keep the caller's own triggers: `workflow_dispatch` for full
-mutation runs on demand, a weekly `schedule` for a full run, and a path filter naming the code under
-test.
+mutation runs on demand, and a path filter naming the code under test.
 
 On pull requests `mutation.yml` gives Stryker only the mutants that touch a product line changed
 against the base branch, within the `mutate` list in `stryker-config.json` (which must be JSON
 without comments). It skips Stryker, and the run summary says so, when the PR adds or changes no
 lines of C# product code. Tests and product are split as for the kill report below. A PR run
-therefore can't show a weakened or deleted test that stops catching mutants in unchanged code: the
-weekly full run does, or the `mutation` label on that PR.
+therefore can't show a weakened or deleted test that stops catching mutants in unchanged code; label
+such a PR `mutation`, or start a full run by hand.
 
 `security-scan.yml` reports presence, not exposure: a vulnerable package may never be reached
 from the plugin's code, and many secret matches are test fixtures. Advisories appear without code

@@ -7,10 +7,9 @@ name: Mutation
 # sets concurrency. On pull requests only mutants touching product lines changed against the base
 # branch are tested, within what that file's mutate list allows; with no such lines Stryker is
 # skipped, and the summary says why. So a pull request run doesn't show a weakened or deleted test
-# that stops catching mutants in unchanged code: label the PR mutation for a full run instead, and
-# run one weekly. Other events (e.g. schedule, workflow_dispatch) always get a full run. The caller
-# triggers on schedule, and on pull_request with types opened, synchronize, reopened and labeled;
-# other labels start no run.
+# that stops catching mutants in unchanged code: label the PR mutation for a full run instead.
+# Other events (e.g. workflow_dispatch) always get a full run. The caller triggers on pull_request
+# with types opened, synchronize, reopened and labeled; other labels start no run.
 #
 # On those changed-line runs Stryker runs every test against each mutant (--disable-bail), so the
 # report names every test that kills it, and kill-report joins it with test.yml's revert-check
