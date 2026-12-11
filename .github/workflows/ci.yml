@@ -39,6 +39,21 @@ jobs:
         REVERT_CHECK: buildingway-tools/Buildingway.Tools/Scripts/revert-check
       run: /usr/bin/python3 tests/kill_report_plan.py
 
+  # mutation.yml limits pull request runs to mutants touching changed lines; check the patterns it
+  # gives Stryker against fixture changes.
+  changed-line-mutants:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # The runner's system Python has PyYAML
+    - name: Test
+      run: /usr/bin/python3 tests/changed_line_mutants.py
+
   # The reusable workflows pin this repo's own actions to an earlier commit (they can't name
   # their own). Fail when a pin points at a commit whose action differs from this one's, so an
   # action change can't ship without the pin that uses it.

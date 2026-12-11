@@ -87,13 +87,13 @@ KNOWN_DIFFERENCES = [
 ]
 
 
-def plan_script():
+def step_script(name):
     with open(os.path.join(ROOT, ".github", "workflows", "mutation.yml"), encoding="utf-8") as f:
         wf = yaml.safe_load(f)
     for step in wf["jobs"]["mutation"]["steps"]:
-        if step.get("name") == "Plan kill report":
+        if step.get("name") == name:
             return step["run"]
-    raise LookupError("mutation.yml has no 'Plan kill report' step")
+    raise LookupError(f"mutation.yml has no {name!r} step")
 
 
 def git(repo, *args):
@@ -133,7 +133,7 @@ def make_repo(repo, checks, changes):
 def workflow_plans_report(repo, script, tmp):
     out = os.path.join(tmp, "github_output")
     open(out, "w").close()
-    env = {**ENV, "SINCE": "main", "KILL_REPORT": "true", "GITHUB_OUTPUT": out}
+    env = {**ENV, "SINCE": "main", "KILL_REPORT": "true", "GITHUB_OUTPUT": out, "RUNNER_TEMP": tmp}
     r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script],
                        check=False, cwd=repo, env=env, capture_output=True, text=True)
     if r.returncode:
@@ -163,7 +163,7 @@ class KillReportPlan(unittest.TestCase):
             raise unittest.SkipTest("set REVERT_CHECK to Buildingway.Tools/Scripts/revert-check")
         if not os.path.isfile(REVERT_CHECK):
             raise FileNotFoundError(REVERT_CHECK)
-        cls.script = plan_script()
+        cls.script = step_script("Plan kill report")
 
     def test_cases(self):
         for name, checks, changes in CASES:
