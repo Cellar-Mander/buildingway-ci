@@ -1,7 +1,9 @@
 name: Mutation
 
 # Would the tests catch plausible faults? Stryker.NET mutates the code under test and reruns the
-# tests. Informs only: no score threshold, and keep "<job> / mutation" out of required checks.
+# tests. Advisory: no score threshold, and keep this workflow's jobs out of required checks. But
+# mutation-check shows red when a mutant on a pull request's changed lines survived, or no test
+# reaches one, so that whoever opened the PR notices (Claude Code's Auto-fix wakes on it).
 # Stryker must be a local tool in the caller's tool manifest (.config/dotnet-tools.json), with its settings
 # in the test project's stryker-config.json. Stryker runs one test runner per core unless that file
 # sets concurrency. On pull requests only mutants touching product lines changed against the base
@@ -9,7 +11,12 @@ name: Mutation
 # skipped, and the summary says why. So a pull request run doesn't show a weakened or deleted test
 # that stops catching mutants in unchanged code: label the PR mutation for a full run instead.
 # Other events (e.g. workflow_dispatch) always get a full run. The caller triggers on pull_request
-# with types opened, synchronize, reopened and labeled; other labels start no run.
+# with types opened, synchronize, reopened and labeled; other labels start no run. A full run only
+# informs: mutation-check judges changed-line runs alone.
+#
+# mutation-check is a job of its own, so that "Re-run failed jobs" repeats only it once a person has
+# added the label mutation-followup, which lets the PR's survivors through. It needs Buildingway.Tools
+# 0.7.0 or later. kill-report doesn't depend on it.
 #
 # On those changed-line runs Stryker runs every test against each mutant (--disable-bail), so the
 # report names every test that kills it, and kill-report joins it with test.yml's revert-check
@@ -21,8 +28,8 @@ name: Mutation
 # kill-report is sure to have nothing to join: the PR changes no test files or only test files (as
 # revert-check splits them), or the caller sets kill-report: false, which it should whenever
 # test.yml's revert-check is off.
-# Buildingway.Tools can't list itself in its own tool manifest, so it sets buildingway-project and
-# kill-report runs the tool the PR builds.
+# Buildingway.Tools can't list itself in its own tool manifest, so it sets buildingway-project, and
+# mutation-check and kill-report run the tool the PR builds.
 on:
   workflow_call:
     inputs:
@@ -32,7 +39,7 @@ on:
         type: string
       buildingway-project:
         description: >-
-          Project kill-report runs with dotnet run as buildingway instead of the caller's tool manifest's
+          Project mutation-check and kill-report run with dotnet run as buildingway instead of the caller's tool manifest's
           (Buildingway.Tools itself sets Buildingway.Tools)
         required: false
         type: string
@@ -41,6 +48,13 @@ on:
         description: >-
           Whether to join pull request runs with test.yml's revert-check verdicts; set false when
           revert-check is off, so Stryker keeps stopping each mutant at its first killing test
+        required: false
+        type: boolean
+        default: true
+      mutation-check:
+        description: >-
+          Whether mutation-check fails when mutants on a pull request's changed lines survive; set false
+          without Buildingway.Tools 0.7.0 or later
         required: false
         type: boolean
         default: true
@@ -63,6 +77,8 @@ jobs:
       contents: read
       packages: read  # Buildingway.Tools and Buildingway.Build from GitHub Packages
     outputs:
+      # Whether Stryker ran on only the changed lines, so that mutation-check has something to judge
+      changed-lines: ${{ steps.mutants.outcome == 'success' && steps.mutants.outputs.skip == '' }}
       # Whether the report names every killing test, as kill-report needs, and if not, why not
       all-killers: ${{ steps.mutants.outputs.skip == '' && steps.plan.outputs.all-killers || 'false' }}
       no-kill-report: ${{ steps.mutants.outputs.skip || steps.plan.outputs.no-kill-report }}
@@ -259,6 +275,69 @@ jobs:
         name: mutation-report
         path: ${{ runner.temp }}/stryker/reports/
         if-no-files-found: ignore
+
+  # Red when a mutant on the changed lines survived, no test reaches one, or there is no report to
+  # tell. When Stryker itself failed, mutation is red and this is skipped.
+  mutation-check:
+    name: mutation-check
+    needs: mutation
+    if: inputs.mutation-check && needs.mutation.outputs.changed-lines == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read  # Buildingway.Tools from GitHub Packages
+
+    steps:
+    # At the same path as in the mutation job: Stryker's report has absolute paths
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        # Changed lines are found by diffing against the base branch
+        fetch-depth: 0
+
+    - name: Install .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: ${{ inputs.dotnet-version }}
+
+    - name: Restore tools
+      env:
+        NuGetPackageSourceCredentials_buildingway: Username=token;Password=${{ github.token }}
+      run: dotnet tool restore
+
+    - name: Download mutation report
+      continue-on-error: true  # the check then says that there is no report, and fails
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: mutation-report
+        path: ${{ runner.temp }}/mutation
+
+    # Reads the labels as they are now, since a re-run gets the event as it first was. The token needs
+    # no permission for that in a public repo. Asking for pull-requests: read would stop every caller
+    # that doesn't grant it from starting; in a private repo the event's labels must do.
+    - name: Mutation check
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        EVENT_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        SINCE: ${{ format('origin/{0}', github.base_ref) }}
+        BUILDINGWAY_PROJECT: ${{ inputs.buildingway-project }}
+        NuGetPackageSourceCredentials_buildingway: Username=token;Password=${{ github.token }}
+      run: |
+        if ! labels=$(gh api "repos/$REPO/issues/$PR/labels?per_page=100" --jq '.[].name'); then
+          echo "::warning::Can't read the PR's labels as they are now, so a label added since the last push doesn't count."
+          labels=$(jq -r '.[]' <<< "$EVENT_LABELS")
+        fi
+        buildingway=(dotnet buildingway)
+        if [ -n "$BUILDINGWAY_PROJECT" ]; then
+          dotnet build "$BUILDINGWAY_PROJECT" -c Release --nologo -v q
+          buildingway=(dotnet run --project "$BUILDINGWAY_PROJECT" -c Release --no-build --)
+        fi
+        "${buildingway[@]}" mutant-triage check "$RUNNER_TEMP/mutation" --since "$SINCE" --labels "$labels" \
+          --summary "$GITHUB_STEP_SUMMARY"
 
   kill-report:
     name: kill-report

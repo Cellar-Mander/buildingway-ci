@@ -39,6 +39,13 @@ jobs:
         REVERT_CHECK: buildingway-tools/Buildingway.Tools/Scripts/revert-check
       run: /usr/bin/python3 tests/kill_report_plan.py
 
+    # mutation-check's step, with the mutant-triage it will run
+    - name: Test mutation-check
+      if: ${{ !cancelled() }}
+      env:
+        MUTANT_TRIAGE: buildingway-tools/Buildingway.Tools/Scripts/mutant-triage
+      run: /usr/bin/python3 tests/mutation_check.py
+
   # mutation.yml limits pull request runs to mutants touching changed lines; check the patterns it
   # gives Stryker against fixture changes.
   changed-line-mutants:
