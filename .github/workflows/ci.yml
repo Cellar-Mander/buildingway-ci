@@ -2,22 +2,35 @@ name: CI
 
 # Checks this repo itself. No path filter: a required check that a filter skips never reports.
 on:
-  push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
+  # main, weekly and not on every merge: its PR runs have tested nearly all of it already. Off the
+  # full hour, when GitHub is busiest. Skipped when nothing changed (weekly-due.yml).
+  schedule:
+    - cron: '7 5 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
 
+  due:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/weekly-due.yml
+
   lint:
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
     uses: ./.github/workflows/workflow-lint.yml
 
   # mutation.yml's kill-report plan copies revert-check's test/product split; fail when they
   # disagree. Against buildingway-tools' main, so a change there shows on this repo's next run.
   kill-report-plan:
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -49,6 +62,8 @@ jobs:
   # mutation.yml limits pull request runs to mutants touching changed lines; check the patterns it
   # gives Stryker against fixture changes.
   changed-line-mutants:
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -61,10 +76,17 @@ jobs:
     - name: Test
       run: /usr/bin/python3 tests/changed_line_mutants.py
 
+    # In this job to keep the number of jobs down
+    - name: Test weekly-due
+      if: ${{ !cancelled() }}
+      run: /usr/bin/python3 tests/weekly_due.py
+
   # The reusable workflows pin this repo's own actions to an earlier commit (they can't name
   # their own). Fail when a pin points at a commit whose action differs from this one's, so an
   # action change can't ship without the pin that uses it.
   self-pins:
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
     runs-on: ubuntu-latest
 
     steps:

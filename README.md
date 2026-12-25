@@ -14,6 +14,7 @@ thin caller workflows, and the composite action they use to install a pinned Dal
 | `mutation.yml` | `mutation`: Stryker.NET with one test runner per core unless `stryker-config.json` sets `concurrency`; pull requests test only mutants touching changed product lines, and skip Stryker when there are none, unless labelled `mutation`. `mutation-check` on those changed-line runs: fails when a mutant survived or no test reaches it (shows red, but don't require it). `kill-report` on pull requests: which new and changed tests kill mutants on the changed lines, joined with `test.yml`'s revert-check (informs only) | `test-project` (required), `buildingway-project`, `mutation-check` (default true), `kill-report` (default true), `dotnet-version` |
 | `plogon-build.yml` | `plogon-build`: the plugin built offline the way Plogon builds it for D17, from nuget.org packages only (what it copies from Plogon is in its comments) | `project-dir` (required), `sdk-version`, `force-packages` |
 | `security-scan.yml` | `vulnerable-packages`: `dotnet list package --vulnerable --include-transitive`; `secrets`: gitleaks over the PR's commits, or all history on other events. Both inform only (warnings and a summary table, never a failure on a finding); don't require them | `project` (default: the solution in the root), `dotnet-version` |
+| `weekly-due.yml` | `due` on a weekly schedule: whether a file the caller's checks read has changed since the branch was last tested (see [below](#testing-main-weekly)); skipped on other events | `paths` (default all), `ignore` (default top-level and `docs/` Markdown, `.gitignore`, the PR template) |
 
 | Action | Does |
 |---|---|
@@ -28,16 +29,23 @@ updates propose new versions as PRs:
 # .github/workflows/test.yml in the plugin repo
 name: Tests
 on:
-  push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
+  schedule:
+    - cron: '23 5 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
   packages: read
 jobs:
+  due:
+    permissions:
+      actions: read
+      contents: read
+    uses: Cellar-Mander/buildingway-ci/.github/workflows/weekly-due.yml@<sha> # v0.13.0
   test:
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
     uses: Cellar-Mander/buildingway-ci/.github/workflows/test.yml@<sha> # v0.1.0
     with:
       test-project: MyPlugin.Core.Tests
@@ -111,6 +119,23 @@ build) passes `github.token` for a feed the caller's `nuget.config` names `build
 buildingway-tools' README). So the caller must grant `packages: read`, and each package's
 settings must give the caller's repo Read under "Manage Actions access". That grant also lets
 Dependabot update them. A caller without these packages loses nothing by granting it.
+
+## Testing main weekly
+
+A run on every merge to main mostly repeats the pull request's run on the same files. The example
+above runs weekly instead, and not at all in a week without changes that its checks could fail on.
+A fault that shows only on main is then found up to a week later.
+
+`weekly-due.yml` compares main with the commit of the newest run of the calling workflow there that
+got a runner, whether it passed or not. Give a workflow that reads only some files their `paths`,
+such as `.github/**` for a lint of the workflows. A manual run always runs everything:
+`gh workflow run test.yml --ref main`.
+
+- Use both lines, `needs: due` and the `if:`, on every other job. On a pull request `due` is
+  skipped, and without the `if:` a job that needs it would be skipped too. Check names don't change.
+- A weekly run that had nothing to test is green, and its other jobs show as skipped.
+- In a public repo GitHub turns schedules off after 60 days without activity. Turn it on again
+  under Actions, or with `gh workflow enable`.
 
 ## release.yml
 
@@ -187,6 +212,8 @@ to `tests/kill_report_plan.py`. Its `KNOWN_DIFFERENCES` pins where they differ o
 `tests/mutation_check.py` runs `mutation.yml`'s "Mutation check" step over fixture reports with `mutant-triage` from
 `buildingway-tools`' main, also in the `kill-report-plan` job. Locally:
 `MUTANT_TRIAGE=../buildingway-tools/Buildingway.Tools/Scripts/mutant-triage python3 tests/mutation_check.py`.
+
+`tests/weekly_due.py` (needs PyYAML and jq) runs `weekly-due.yml`'s step over a fixture repo.
 
 `mutation.yml`'s "Plan mutants" step turns the changed lines into Stryker `--mutate` patterns.
 `tests/changed_line_mutants.py` (also needs PyYAML) runs it over fixture changes and reads the

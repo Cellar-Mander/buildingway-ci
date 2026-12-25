@@ -1,0 +1,95 @@
+name: Weekly due
+
+# For a caller that tests its default branch weekly instead of on every merge: has anything its
+# checks read changed since the branch was last tested? If not, the run can't find anything new, and
+# the caller's other jobs skip. It looks only on a `schedule` event; on any other its job is skipped
+# and `due` is empty. When it can't tell, the run is due.
+#
+# The caller's other jobs then start with
+#     needs: due
+#     if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
+# so they run on pull requests, on manual runs and when this fails.
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: Space-separated git glob pathspecs that the caller's checks read
+        required: false
+        type: string
+        default: '**'
+      ignore:
+        description: Space-separated git glob pathspecs among them that can't make a check fail
+        required: false
+        type: string
+        default: >-
+          *.md docs/**/*.md .gitignore .github/pull_request_template.md
+    outputs:
+      due:
+        description: "'false' when nothing changed, 'true' when something did or it can't tell, empty on other events"
+        value: ${{ jobs.due.outputs.due }}
+
+permissions:
+  contents: read
+
+jobs:
+
+  due:
+    name: due
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read  # the workflow's earlier runs
+      contents: read
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+
+    # The newest finished run of the calling workflow on this branch, red or green, that got a
+    # runner. GitHub refuses a private repo's jobs once its minutes are used up, and a refused job
+    # has no steps. A weekly run that wasn't due is green, and counts: everything that matters was
+    # the same as in the run before it.
+    - name: Look for changes
+      id: due
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CHECKED: ${{ inputs.paths }}
+        IGNORED: ${{ inputs.ignore }}
+      run: |
+        api=repos/$GITHUB_REPOSITORY/actions
+        workflow=${GITHUB_WORKFLOW_REF%%@*}  # owner/repo/.github/workflows/test.yml@refs/heads/main
+        workflow=${workflow##*/}
+        base=
+        runs=$(gh api "$api/workflows/$workflow/runs?branch=$GITHUB_REF_NAME&status=completed&per_page=100" \
+          --jq '.workflow_runs[] | select(.event != "pull_request") | "\(.conclusion) \(.id) \(.head_sha)"') || runs=
+        while read -r conclusion id sha; do
+          if [ "$conclusion" = failure ]; then
+            ran=$(gh api "$api/runs/$id/jobs?per_page=100" \
+              --jq '[.jobs[] | select((.name | endswith("due") | not) and (.steps | length) > 0)] | length') || break
+            [ "$ran" -gt 0 ] || continue
+          elif [ "$conclusion" != success ]; then
+            continue
+          fi
+          base=$sha
+          break
+        done <<<"$runs"
+
+        read -ra checked <<<"$CHECKED"
+        read -ra ignored <<<"$IGNORED"
+        pathspecs=("${checked[@]/#/:(glob)}" "${ignored[@]/#/:(glob,exclude)}")
+        due=true
+        if [ -z "$base" ]; then
+          message="Found no earlier run that tested $GITHUB_REF_NAME, so this one is due"
+        elif git diff --quiet "$base" HEAD -- "${pathspecs[@]}"; then
+          due=false
+          message="Nothing to test: no file these checks read has changed since $GITHUB_REF_NAME was last tested, at $base"
+        else
+          message="$GITHUB_REF_NAME has changed since it was last tested, at $base"
+        fi
+        echo "$message" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "due=$due" >> "$GITHUB_OUTPUT"
